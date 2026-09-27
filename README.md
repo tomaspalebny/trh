@@ -29,5 +29,10 @@
 ## Alternativní ruční deploy (bez render.yaml)
 Na Render zvolte:
 - **Build Command:** `pip install -r requirements.txt`
-- **Start Command:** `uvicorn main:app --host 0.0.0.0 --port $PORT`
+- **Start Command:** `uvicorn main:app --host 127.0.0.1 --port $PORT`
 - **Environment:** Python 3
+- **Povinné env proměnné:**
+  - `ADMIN_TOKEN` – heslo lektora pro admin panel (bez něj se vygeneruje náhodné a po restartu se změní). Studenti ho neznají, lektor ho zadá při otevření `/admin/{room}`.
+  - `HOST` – default `127.0.0.1` (za nginx reverzní proxy); `0.0.0.0` jen pro Render.com
+- **Nginx (WebSocket):** přidej `proxy_read_timeout 86400s;` a standardní `Upgrade`/`Connection` hlavičky, jinak se spojení studentů po 60 s neaktivity odpojí
+- **Počet workerů:** vždy **1** (`--workers 1`) – stav hry je v paměti procesu, více workerů hru rozdělí
