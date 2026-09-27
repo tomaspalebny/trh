@@ -2,9 +2,12 @@ import asyncio
 import html
 import json
 import logging
+import math
 import random
 import re
 import os
+import secrets
+import time
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from typing import Dict, List
@@ -13,6 +16,13 @@ import uvicorn
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("trzni_arena")
 
+# Admin token: lektor ho zadává při otevírání admin panelu. Nastav přes env var
+# ADMIN_TOKEN (jinak se vygeneruje náhodné a při každém restartu se změní).
+ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN") or secrets.token_hex(16)
+
+ROOM_IDLE_TIMEOUT = 24 * 3600  # neaktivní room se smaže po 24 h nečinnosti
+ROOM_SWEEP_INTERVAL = 3600    # kontrola opuštěných roomů jednou za hodinu
+
 app = FastAPI(title="Tržní Aréna v2 - Multi-room")
 
 # ============ INPUT SANITIZATION & VALIDATION ============
@@ -20,11 +30,11 @@ MAX_PLAYER_NAME_LENGTH = 30
 MAX_ROOM_ID_LENGTH = 20
 
 def sanitize_name(name: str) -> str:
-    """Sanitize player name to prevent XSS and enforce length limits."""
+    """Sanitize player name: povol Unicode písmena (vč. češtiny), omez délku."""
     if not name:
         return "Anonym"
-    # Remove characters that are unsafe for URL paths (keep letters, digits, spaces, hyphens, underscores)
-    name = re.sub(r'[^A-Za-z0-9 _-]', '', name)
+    # Povolíme Unicode word characters, mezery, pomlčky; odstraníme vše ostatní.
+    name = re.sub(r'[^\w\s-]', '', name, flags=re.UNICODE)
     name = name.strip()[:MAX_PLAYER_NAME_LENGTH]
     sanitized = html.escape(name)
     return sanitized if sanitized else "Anonym"
@@ -47,6 +57,7 @@ class GameState:
     def __init__(self, room_id: str):
         self.room_id = room_id
         self.lock = asyncio.Lock()
+        self.last_active = time.time()  # pro úklid neaktivních roomů
         self.reset()
 
     def reset(self):
@@ -64,7 +75,8 @@ class GameState:
         self.round_history = []
         self.equilibrium_price = 0
         self.equilibrium_qty = 0
-        self.lock = asyncio.Lock()
+        # POZOR: self.lock se zde záměrně NEnastavuje – zámek se inicializuje
+        # pouze v __init__ (přepsání za běhu porušuje konzisti zamykání).
 
     async def add_player(self, name: str) -> dict:
         async with self.lock:
@@ -82,16 +94,45 @@ class GameState:
             return player
 
     def _calc_equilibrium(self):
+        """Teoretická rovnováha konzistentní s matchingem.
+
+        Konvence ceny: trade_price je STŘEDNÍ cena (bid+offer)/2, daň se odpočítává
+        oběma stranám po tax/2. Kupující tedy efektivně platí tp+tax/2, prodávající
+        obdrží tp-tax/2. Párování je možné, právě když WTP >= MC + tax.
+        Regulace: aktivní cenový strop/podlaha omezuje Q* a určuje P*.
+        """
         self.equilibrium_price = 0
         self.equilibrium_qty = 0
         buyers = sorted([p["wtp"] for p in self.players.values() if p["role"] == "buyer"], reverse=True)
         sellers = sorted([p["mc"] for p in self.players.values() if p["role"] == "seller"])
+        qty = 0
         for i in range(min(len(buyers), len(sellers))):
             if buyers[i] >= sellers[i] + self.tax:
-                self.equilibrium_qty = i + 1
-                self.equilibrium_price = (buyers[i] + sellers[i] + self.tax) / 2
+                qty = i + 1
             else:
                 break
+        if not qty:
+            return
+        # volnotržní střední cena marginálního páru (bez +tax – ta se v trade_price
+        # rovněž neobjevuje, konvence musí být shodná, jinak graf nemůže konvergovat)
+        p_free = (buyers[qty - 1] + sellers[qty - 1]) / 2
+        ceiling = self.price_ceiling
+        floor = self.price_floor
+        if ceiling < p_free:
+            # aktivní cenový strop: P* = strop, obchodují jen páry, kde prodávající
+            # při stropní ceně ještě pokrývá MC + tax/2
+            q_reg = sum(1 for i in range(qty) if sellers[i] + self.tax / 2 <= ceiling)
+            self.equilibrium_qty = q_reg
+            self.equilibrium_price = ceiling if q_reg else 0
+        elif floor > p_free:
+            # aktivní cenová podlaha: P* = podlaha, obchodují jen páry, kde kupující
+            # je ochoten nad podlahu ještě zaplatit tax/2
+            q_reg = sum(1 for i in range(qty) if buyers[i] - self.tax / 2 >= floor)
+            self.equilibrium_qty = q_reg
+            self.equilibrium_price = floor if q_reg else 0
+        else:
+            self.equilibrium_qty = qty
+            self.equilibrium_price = p_free
 
     async def start_round(self):
         async with self.lock:
@@ -123,9 +164,16 @@ class GameState:
                     if seller is None or seller.get("traded_this_round"):
                         continue
                     effective_price = offer["price"] + self.tax
-                    if bid["price"] >= effective_price and offer["price"] >= self.price_floor and bid["price"] <= self.price_ceiling:
+                    if bid["price"] >= effective_price:
                         trade_price = (bid["price"] + offer["price"]) / 2
-                        if trade_price < self.price_floor or trade_price > self.price_ceiling:
+                        # Regulace omezuje VÝSLEDNOU cenu (strop seřízne shora,
+                        # podlaha zdvihne zdola) – nezakazuje samotnou nabídku.
+                        trade_price = min(trade_price, self.price_ceiling)
+                        trade_price = max(trade_price, self.price_floor)
+                        # obchod je ekonomicky přijatelný, jen když regulovaná
+                        # cena neklesne pod MC prodávajícího (po odvodu tax/2)
+                        # a nepřesáhne WTP kupujícího (po přičtení tax/2)
+                        if trade_price - self.tax / 2 < offer["price"] or trade_price + self.tax / 2 > bid["price"]:
                             continue
                         bid["matched"] = True
                         offer["matched"] = True
@@ -213,10 +261,15 @@ async def landing_page():
 
 @app.get("/play/{room_id}")
 async def player_page(room_id: str):
+    # Validace room_id PŘED vložením do HTML (jinak XSS injekcí přes URL)
+    if not validate_room_id(room_id):
+        return HTMLResponse("<h1>400</h1><p>Neplatný kód semináře.</p>", status_code=400)
     return HTMLResponse(PLAYER_HTML.replace("__ROOM_ID__", room_id))
 
 @app.get("/admin/{room_id}")
 async def admin_page(room_id: str):
+    if not validate_room_id(room_id):
+        return HTMLResponse("<h1>400</h1><p>Neplatný kód semináře.</p>", status_code=400)
     return HTMLResponse(ADMIN_HTML.replace("__ROOM_ID__", room_id))
 
 @app.websocket("/ws/player/{room_id}/{name}")
@@ -231,10 +284,13 @@ async def player_ws(websocket: WebSocket, room_id: str, name: str):
     name = sanitize_name(name)
     game = get_room(room_id)
     player = await game.add_player(name)
-    # Close old connection if same player name reconnects
-    if name in room_connections.get(room_id, {}):
+    # Same-name reconnect: staré spojení dostane 'kicked' (frontend pak
+    # neauto-reconnectuje) a nové převezme identitu.
+    old_ws = room_connections.get(room_id, {}).get(name)
+    if old_ws is not None:
         try:
-            await room_connections[room_id][name].close()
+            await old_ws.send_json({"type": "kicked", "msg": "Někdo se připojil se stejným jménem – toto spojení bylo ukončeno."})
+            await old_ws.close()
         except Exception:
             pass
     # Remove any pending bids/offers from previous connection
@@ -251,7 +307,12 @@ async def player_ws(websocket: WebSocket, room_id: str, name: str):
             except (json.JSONDecodeError, KeyError):
                 await send_error(websocket, "Neplatná zpráva.")
                 continue
-            if data.get("action") == "bid" and game.phase == "trading":
+            if data.get("action") == "bid":
+                game.last_active = time.time()
+                if game.phase != "trading":
+                    await send_error(websocket, "Obchodování nyní není aktivní (fáze: " + game.phase + ").")
+                    continue
+                matched = None
                 async with game.lock:
                     p = game.players.get(name)
                     if p is None:
@@ -265,8 +326,10 @@ async def player_ws(websocket: WebSocket, room_id: str, name: str):
                     except (ValueError, TypeError):
                         await send_error(websocket, "Cena musí být číslo!")
                         continue
-                    if price <= 0:
-                        await send_error(websocket, "Cena musí být kladná!")
+                    # NaN/Inf projde float() převodem i porovnáním > 0 – musí
+                    # testovat konečnost explicitně
+                    if not math.isfinite(price) or price <= 0 or price > 10000:
+                        await send_error(websocket, "Cena musí být platné kladné číslo (1–10 000)!")
                         continue
                     if p["role"] == "buyer":
                         if price > p["wtp"]:
@@ -282,17 +345,27 @@ async def player_ws(websocket: WebSocket, room_id: str, name: str):
                         # Replace any previous unmatched offer from this player
                         game.offers = [o for o in game.offers if o["player"] != name]
                         game.offers.append({"player": name, "price": price, "matched": False})
-                    matched = await game.try_match()
+                # try_match si bere vlastní zámek – volat MIMO async with game.lock
+                # (asyncio.Lock není reentrantní, volání uvnitř = trvalý deadlock)
+                matched = await game.try_match()
                 if matched:
                     await broadcast_room(room_id, {"type": "trade", "trades": matched})
                 await broadcast_state(room_id)
     except WebSocketDisconnect:
         logger.info(f"Player {name} disconnected from room {room_id}")
-        async with game.lock:
-            game.bids = [b for b in game.bids if b["player"] != name]
-            game.offers = [o for o in game.offers if o["player"] != name]
-        if name in room_connections.get(room_id, {}):
-            del room_connections[room_id][name]
+    except Exception:
+        logger.exception(f"Player {name} connection error in room {room_id}")
+    finally:
+        # úklid vždy (i při nečekaných výjimkách – jinak zombie spojení)
+        try:
+            async with game.lock:
+                game.bids = [b for b in game.bids if b["player"] != name]
+                game.offers = [o for o in game.offers if o["player"] != name]
+        except Exception:
+            pass
+        conns = room_connections.get(room_id, {})
+        if conns.get(name) is websocket:
+            del conns[name]
 
 @app.websocket("/ws/admin/{room_id}")
 async def admin_ws(websocket: WebSocket, room_id: str):
@@ -301,6 +374,12 @@ async def admin_ws(websocket: WebSocket, room_id: str):
     if not validate_room_id(room_id):
         await send_error(websocket, "Neplatný kód semináře!")
         await websocket.close()
+        return
+    # Admin auth: token z query parametru (porovnání v konstantním čase)
+    token = websocket.query_params.get("token", "")
+    if not secrets.compare_digest(token, ADMIN_TOKEN):
+        await send_error(websocket, "Neplatný admin token!")
+        await websocket.close(code=4403)
         return
     game = get_room(room_id)
     room_admin_connections[room_id].append(websocket)
@@ -312,6 +391,7 @@ async def admin_ws(websocket: WebSocket, room_id: str):
             except (json.JSONDecodeError, KeyError):
                 await send_error(websocket, "Neplatná zpráva.")
                 continue
+            game.last_active = time.time()
             action = data.get("action")
             if action == "start_round":
                 async with game.lock:
@@ -385,8 +465,36 @@ async def admin_ws(websocket: WebSocket, room_id: str):
                 await send_error(websocket, f"Neznámá akce: {action}")
     except WebSocketDisconnect:
         logger.info(f"Admin disconnected from room {room_id}")
-        if websocket in room_admin_connections.get(room_id, []):
-            room_admin_connections[room_id].remove(websocket)
+    except Exception:
+        logger.exception(f"Admin connection error in room {room_id}")
+    finally:
+        # úklid vždy (i při nečekaných výjimkách)
+        conns = room_admin_connections.get(room_id, [])
+        if websocket in conns:
+            conns.remove(websocket)
+
+# ============ ÚKLID NEAKTIVNÍCH ROOMŮ ============
+
+async def room_sweeper():
+    """Periodicky maže roomy neaktivní déle než ROOM_IDLE_TIMEOUT (memory leak fix)."""
+    while True:
+        await asyncio.sleep(ROOM_SWEEP_INTERVAL)
+        try:
+            now = time.time()
+            stale = [rid for rid, g in rooms.items() if now - g.last_active > ROOM_IDLE_TIMEOUT]
+            for rid in stale:
+                rooms.pop(rid, None)
+                room_connections.pop(rid, None)
+                room_admin_connections.pop(rid, None)
+                logger.info(f"Room {rid} removed after inactivity")
+            if stale:
+                logger.info(f"Room sweep: removed {len(stale)} inactive room(s)")
+        except Exception:
+            logger.exception("Room sweeper error")
+
+@app.on_event("startup")
+async def start_room_sweeper():
+    asyncio.create_task(room_sweeper())
 
 # ============ LANDING PAGE ============
 LANDING_HTML = """<!DOCTYPE html>
@@ -527,16 +635,20 @@ input:focus{outline:none;border-color:#3b82f6}
 const ROOM="__ROOM_ID__";
 const params=new URLSearchParams(window.location.search);
 const NAME=params.get("name")||"Anonym";
-let ws,player,gamePhase="lobby";
+let ws,player,gamePhase="lobby",kicked=false;
 
 function connect(){
   ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws/player/${encodeURIComponent(ROOM)}/${encodeURIComponent(NAME)}`);
   ws.onmessage=e=>{const d=JSON.parse(e.data);handleMsg(d)};
-  ws.onclose=()=>{showMsg("Odpojeno – pokouším se znovu připojit...","error");setTimeout(connect,2000)};
+  ws.onclose=()=>{
+    if(kicked){showMsg("Tvoje připojení bylo ukončeno – někdo použil stejné jméno. Zadej jiné jméno a obnov stránku.","error");return}
+    showMsg("Odpojeno – pokouším se znovu připojit...","error");setTimeout(connect,2000)
+  };
 }
 connect();
 
 function handleMsg(d){
+  if(d.type==="kicked"){kicked=true;showMsg(d.msg,"error");return}
   if(d.type==="welcome"){
     player=d.player;
     const rt=document.getElementById("role-tag");
@@ -696,8 +808,18 @@ canvas{width:100%;max-height:300px}
 const ROOM="__ROOM_ID__";
 document.getElementById("student-link").innerHTML=`<a href="${location.origin}" target="_blank">${location.origin}</a><br><br>Kód semináře: <strong style="font-size:1.4em;color:#fcd34d">${ROOM}</strong>`;
 
-const ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws/admin/${encodeURIComponent(ROOM)}`);
+// Admin token – zadá lektor (hodnota env proměnné ADMIN_TOKEN na serveru).
+// Uložíme do sessionStorage, ať se nemusí zadávat po každém refreshi.
+const TOKEN=sessionStorage.getItem("trh_admin_token")||prompt("Zadej token lektora (ADMIN_TOKEN):");
+if(TOKEN)sessionStorage.setItem("trh_admin_token",TOKEN);
+else{document.body.innerHTML="<h1>401</h1><p style='text-align:center'>Bez tokenu lektora není admin panel dostupný.</p>";throw new Error("missing admin token")}
+
+const ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws/admin/${encodeURIComponent(ROOM)}?token=${encodeURIComponent(TOKEN)}`);
 let chart;
+
+ws.onclose=e=>{
+  if(e.code===4403){sessionStorage.removeItem("trh_admin_token");alert("Neplatný token lektora!");location.reload()}
+};
 
 ws.onmessage=e=>{
   const d=JSON.parse(e.data);
@@ -732,4 +854,5 @@ function updateChart(history){
 </script></body></html>"""
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 8000)))
+    # Za reverzní proxy (nginx) binduj na 127.0.0.1; HOST env to umožňuje přepsat.
+    uvicorn.run(app, host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", 8000)))
