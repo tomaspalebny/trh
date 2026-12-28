@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="cs"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tržní aréna – hra</title><link rel="stylesheet" href="/static/core.css"></head>
+<body><main class="wrap">
+<h1>🏛️ Tržní aréna</h1>
+<div class="topline"><span>👤 <strong class="my-name"></strong></span><span class="room-badge">Seminář <span class="room-code"></span></span><span id="conn" class="conn off">● odpojeno</span></div>
+<div class="card"><div class="topline"><span id="role" class="muted"></span><span id="phase" class="phase"></span></div>
+<div class="grid"><div class="box good"><div class="v" id="value">–</div><div class="l" id="value-l">Tvoje hodnota</div></div>
+<div class="box"><div class="v" id="total">0</div><div class="l">Celkový zisk (Kč)</div></div>
+<div class="box"><div class="v" id="round">0</div><div class="l">Kolo</div></div>
+<div class="box"><div class="v" id="und">0</div><div class="l">Body porozumění</div></div></div>
+<p class="muted" id="policy"></p></div>
+
+<section class="card" id="trade" hidden><h2>💱 Obchodování</h2>
+<div class="grid"><div class="box"><div class="v" id="bb">–</div><div class="l">Nejlepší nabídka kupujících</div></div><div class="box"><div class="v" id="ba">–</div><div class="l">Nejlepší nabídka prodávajících</div></div></div>
+<label for="price" id="price-l">Tvoje cena</label><div class="row"><input id="price" type="number" min="1" step="1"><button class="btn small" data-act="order">Odeslat</button><button class="btn ghost small" data-act="cancel">Stáhnout</button></div>
+<p class="hint" id="t-hint"></p><p class="muted" id="my-order"></p>
+<h3>Poslední obchody v tomto kole</h3><p id="tape" class="muted">zatím žádné</p></section>
+
+<section class="card" id="done" hidden><h2>✅ Obchod uzavřen</h2><p id="done-text"></p></section>
+
+<section class="card" id="result" hidden><h2>📊 Výsledek kola</h2>
+<div class="grid"><div class="box good"><div class="v" id="r-eq">–</div><div class="l">Rovnovážná cena / množství</div></div><div class="box"><div class="v" id="r-avg">–</div><div class="l">Ø cena obchodů</div></div><div class="box"><div class="v" id="r-eff">–</div><div class="l">Efektivita trhu</div></div></div>
+<div id="r-fb"></div><div class="chart-box"><canvas id="ch-hist"></canvas></div></section>
+
+<section class="card" id="quiz" hidden><h2>🧠 Otázka kola</h2><p id="q-text"></p><div class="opts" id="q-opts"></div><div id="q-exp"></div></section>
+<section class="card" id="final" hidden><h2>🏁 Závěrečný rozbor</h2><div id="final-body"></div></section>
+<div class="card"><h2>🏆 Žebříček</h2><div id="board"></div></div>
+</main>
+<script src="/static/chart.umd.min.js"></script><script src="/static/core.js"></script><script src="/static/player.js"></script></body></html>

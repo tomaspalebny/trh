@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="cs"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tržní aréna – lektor</title><link rel="stylesheet" href="/static/core.css"></head>
+<body><main class="wrap wide">
+<h1>🎓 Panel lektora · Tržní aréna</h1>
+<div class="topline"><span class="room-badge">Seminář <span class="room-code"></span></span><span id="conn" class="conn off">● odpojeno</span></div>
+<section class="card" id="auth-gate"><h2>🔐 Přihlášení lektora</h2>
+<form id="auth-form" autocomplete="off"><label for="auth-token">Token lektora (proměnná ADMIN_TOKEN na serveru)</label><input id="auth-token" type="password" required><button class="btn" type="submit">Přihlásit</button></form></section>
+<div id="admin-app" hidden>
+<div class="card"><h2>🔗 Odkaz pro studenty</h2><div class="link-box" id="student-link"></div></div>
+<div class="grid"><div class="box"><div class="v" id="s-pl">0</div><div class="l">Kupující / prodávající</div></div><div class="box"><div class="v" id="s-round">0</div><div class="l">Kolo</div></div>
+<div class="box good"><div class="v" id="s-eq">–</div><div class="l">Rovnováha P* / Q*</div></div><div class="box"><div class="v" id="s-tr">–</div><div class="l">Obchodů v kole</div></div>
+<div class="box"><div class="v" id="s-eff">–</div><div class="l">Efektivita (poslední kolo)</div></div><div class="box"><div class="v" id="s-quiz">–</div><div class="l">Otázka: správně</div></div></div>
+<div class="card"><h2>🎮 Ovládání</h2><div class="row"><button class="btn green" data-act="start_round">▶️ Spustit kolo</button><button class="btn yellow" data-act="end_round">⏹️ Ukončit kolo</button><button class="btn red" data-act="reset">🔄 Reset</button></div><p class="muted" id="phase-info"></p></div>
+<div class="card"><h2>💥 Tržní šoky a zásahy (mezi koly)</h2><div class="params" id="params"></div>
+<p class="muted">Doporučený průběh: 2 kola volný trh → daň 20 Kč → zrušit daň, strop 40 Kč → zrušit strop, poptávka +15 Kč. Strop 0 = bez stropu, záporná daň = dotace.</p></div>
+<div class="grid-2"><div class="card"><h2>📉 Nabídka a poptávka (schody)</h2><div class="chart-box"><canvas id="ch-sd"></canvas></div></div>
+<div class="card"><h2>⏱️ Ceny obchodů v aktuálním kole</h2><div class="chart-box"><canvas id="ch-tape"></canvas></div></div></div>
+<div class="card"><h2>📋 Historie kol</h2><table id="hist"></table></div>
+<div class="card"><h2>🏆 Žebříček</h2><table id="board"></table></div>
+</div></main>
+<script src="/static/chart.umd.min.js"></script><script src="/static/core.js"></script><script src="/static/admin.js"></script></body></html>

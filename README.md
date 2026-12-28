@@ -1,38 +1,21 @@
-# 🏛️ Tržní Aréna – Deploy na Render.com
+# 🏛️ Tržní aréna (verze 2)
+Oboustranná aukce (Vernon Smith): nabídka, poptávka, rovnováha, daně a regulace cen.
 
-## Krok za krokem
+## Co hra učí
+Konvergence k rovnováze, kdo obchoduje a kdo ne (extramarginální obchodníci), efektivita trhu, daňová incidence a ztráta mrtvé váhy, cenový strop a podlaha, dotace, posuny poptávky a nabídky.
 
-### 1. Vytvořte GitHub repozitář
-1. Jděte na github.com → New repository → název: `trzni-arena`
-2. Nahrajte do něj tyto soubory:
-   - `main.py`
-   - `requirements.txt`
-   - `render.yaml`
+## Herní prvky
+- Nejlepší nabídka kupujících a prodávajících, páska posledních obchodů, odhad zisku před odesláním.
+- Rozbor po kole: rovnovážná cena a množství, efektivita trhu v %, osobní zpětná vazba (měl(a) jsi obchodovat?).
+- Lektor: schodovité křivky nabídky a poptávky, ceny obchodů v kole, šoky (daň/dotace, podlaha, strop, posun poptávky a nákladů).
 
-### 2. Deploy na Render
-1. Jděte na [render.com](https://render.com) a přihlaste se (lze přes GitHub)
-2. Klikněte **New → Web Service**
-3. Připojte svůj GitHub repozitář `trzni-arena`
-4. Render automaticky detekuje `render.yaml` a nastaví vše
-5. Klikněte **Create Web Service**
-6. Počkejte 2-3 minuty na build
+## Spuštění
+```bash
+pip install -r requirements.txt
+ADMIN_TOKEN=$(python -c "import secrets;print(secrets.token_urlsafe(16))") uvicorn main:app --port 8000
+```
+Studenti: `http://server/` → kód semináře + jméno. Lektor: `/admin/KOD` → token lektora.
+Nasazení na Render: `render.yaml` (token se vygeneruje v Environment služby). Testy: `pip install -r requirements-dev.txt && pytest -q`.
 
-### 3. Hotovo!
-- **Studenti:** `https://trzni-arena.onrender.com`
-- **Lektor:** `https://trzni-arena.onrender.com/admin`
-
-## Tipy
-- Před hodinou otevřete URL, aby se služba "probudila" (free tier usíná po 15 min)
-- Sdílejte studentům odkaz přes QR kód (např. qr-code-generator.com)
-- Pro reset hry mezi seminárními skupinami použijte tlačítko 🔄 v admin panelu
-
-## Alternativní ruční deploy (bez render.yaml)
-Na Render zvolte:
-- **Build Command:** `pip install -r requirements.txt`
-- **Start Command:** `uvicorn main:app --host 127.0.0.1 --port $PORT`
-- **Environment:** Python 3
-- **Povinné env proměnné:**
-  - `ADMIN_TOKEN` – heslo lektora pro admin panel (bez něj se vygeneruje náhodné a po restartu se změní). Studenti ho neznají, lektor ho zadá při otevření `/admin/{room}`.
-  - `HOST` – default `127.0.0.1` (za nginx reverzní proxy); `0.0.0.0` jen pro Render.com
-- **Nginx (WebSocket):** přidej `proxy_read_timeout 86400s;` a standardní `Upgrade`/`Connection` hlavičky, jinak se spojení studentů po 60 s neaktivity odpojí
-- **Počet workerů:** vždy **1** (`--workers 1`) – stav hry je v paměti procesu, více workerů hru rozdělí
+## Bezpečnost
+Sdílené jádro `seminar_core.py` podle OWASP Top 10:2025, podrobně viz [SECURITY.md](SECURITY.md).

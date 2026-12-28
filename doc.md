@@ -1,3 +1,5 @@
+> Aktuální popis hry, spuštění a bezpečnosti je v README.md a SECURITY.md (verze 2, prosinec 2026). Tento dokument popisuje původní verzi.
+
 # 📘 Tržní Aréna – Dokumentace
 
 ## Přehled aplikace
